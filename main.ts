@@ -1,13 +1,13 @@
-// Reverse every line of a text file, code point by code point.
+// Whitespace squeezer: one pass over the bytes, nothing else.
 //
-// Reads the one test file in the input directory and writes the
-// answer in the output directory under the same name with .out.
-// A line ends at LF and at nothing else: CR, tabs and every other
-// character are reversed with their line. Spreading a string walks
-// it by code points, so a character past U+FFFF stays whole while a
-// combining mark moves with the reversal, exactly as specified.
-// Every reversed line is followed by one LF, the last one too, and
-// an empty input gives an empty answer.
+// Every run of spaces and tabs between two other characters of a
+// line becomes one space; a run at the start or the end of a line is
+// removed; LFs pass through untouched, exactly as many as came in.
+// The pass works on the raw Buffer: a blank is only remembered, and
+// it is written as a single space only when a real character follows
+// on the same line, which trims both ends of every line for free and
+// never materialises a run, however long. The output can only be
+// shorter than the input, so one same-size Buffer holds it.
 
 const fs = require("fs");
 const path = require("path");
@@ -18,23 +18,47 @@ const outputDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
 const name = fs
   .readdirSync(inputDir)
   .find((entry) => entry.endsWith(".in"));
-const text = fs.readFileSync(path.join(inputDir, name), "utf8");
+const data = fs.readFileSync(path.join(inputDir, name));
 
-let lines = [];
-if (text.length > 0) {
-  lines = text.split("\n");
-  if (text.endsWith("\n")) {
-    lines.pop();
+const out = Buffer.allocUnsafe(data.length);
+const n = data.length;
+let w = 0;
+let i = 0;
+let pendingBlank = false;
+let lineStart = true;
+
+while (i < n) {
+  const b = data[i];
+  if (b === 32 || b === 9) {
+    pendingBlank = true;
+    i++;
+  } else if (b === 10) {
+    pendingBlank = false;
+    lineStart = true;
+    out[w++] = 10;
+    i++;
+  } else {
+    if (pendingBlank && !lineStart) {
+      out[w++] = 32;
+    }
+    pendingBlank = false;
+    lineStart = false;
+    // Copy the whole ordinary stretch up to the next blank or LF in
+    // one set: most bytes of a real file travel this fast path.
+    let j = i + 1;
+    while (j < n) {
+      const c = data[j];
+      if (c === 32 || c === 9 || c === 10) {
+        break;
+      }
+      j++;
+    }
+    out.set(data.subarray(i, j), w);
+    w += j - i;
+    i = j;
   }
 }
 
-const answer = lines
-  .map((line) => [...line].reverse().join(""))
-  .join("\n");
-
 fs.mkdirSync(outputDir, { recursive: true });
 const outName = name.replace(/\.in$/, ".out");
-fs.writeFileSync(
-  path.join(outputDir, outName),
-  lines.length > 0 ? answer + "\n" : ""
-);
+fs.writeFileSync(path.join(outputDir, outName), out.subarray(0, w));
