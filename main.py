@@ -1,18 +1,17 @@
-"""Set Cover Blitz: exact minimum cover, proven by iterative deepening.
+"""Exact set cover benchmark: branch and bound from above.
 
-Each instance gives a universe of U elements (U <= 40, so one Python
-int is a bitmask of it) and M subsets. The answer is the smallest
-number of subsets whose union is the universe, or -1 when some
-element appears in no subset.
+Each instance asks for the fewest subsets whose union is the whole
+universe (U <= 40 elements, held in one Python int as a bitmask), or
+-1 when some element is in no subset at all.
 
-Method: clean the subsets (drop empties, duplicates and any subset
-contained in another), take a greedy cover as an upper bound and a
-coverage bound as a lower bound, then for each size k between them
-run a depth-first search that either finds a cover of size k or
-proves none exists. The search always branches on the uncovered
-element covered by the fewest useful subsets, and prunes whenever
-the elements left cannot fit in the picks left even using the
-largest subset every time. The first k that works is the minimum.
+The search starts from a greedy cover, which sets the bar. A
+depth-first search then looks only for covers that beat the bar: at
+every node it takes the first uncovered element and tries, widest
+first, the subsets that cover it. Two bounds keep the search small:
+the picks still needed are at least the elements left divided by the
+widest gain any subset still offers, and a node whose covered mask
+was already reached with no more picks is never explored again.
+When the search ends, the bar is the exact minimum.
 """
 
 import os
@@ -21,32 +20,12 @@ import sys
 sys.setrecursionlimit(10000)
 
 
-def clean_masks(masks):
-    keep = []
-    seen = set()
-    for m in masks:
-        if m and m not in seen:
-            seen.add(m)
-            keep.append(m)
-    keep.sort(key=lambda m: -m.bit_count())
-    out = []
-    for m in keep:
-        dominated = False
-        for big in out:
-            if m | big == big:
-                dominated = True
-                break
-        if not dominated:
-            out.append(m)
-    return out
-
-
-def greedy(full, masks):
+def greedy_cover(full, masks):
     covered = 0
     used = 0
     while covered != full:
-        best = 0
         best_gain = 0
+        best = 0
         for m in masks:
             gain = (m & ~covered).bit_count()
             if gain > best_gain:
@@ -66,10 +45,10 @@ def solve_one(universe, masks):
         union |= m
     if union != full:
         return -1
-    masks = clean_masks(masks)
-    upper = greedy(full, masks)
-    max_pop = max(m.bit_count() for m in masks)
-    lower = -(-universe // max_pop)
+    # one copy of each distinct non-empty subset is enough
+    masks = sorted({m for m in masks if m},
+                   key=lambda m: -m.bit_count())
+    best = [greedy_cover(full, masks)]
     coverers = [[] for _ in range(universe)]
     for idx, m in enumerate(masks):
         bits = m
@@ -77,74 +56,54 @@ def solve_one(universe, masks):
             low = bits & -bits
             coverers[low.bit_length() - 1].append(idx)
             bits ^= low
-    # Packing bound: elements no two of which share a subset each need
-    # a pick of their own, so a maximal such family bounds k below.
-    spread = [0] * universe
-    for m in masks:
-        bits = m
-        while bits:
-            low = bits & -bits
-            spread[low.bit_length() - 1] |= m
-            bits ^= low
-    blocked = 0
-    packing = 0
-    for elem in sorted(range(universe), key=lambda e: len(coverers[e])):
-        if not (blocked >> elem) & 1:
-            packing += 1
-            blocked |= spread[elem]
-    lower = max(lower, packing)
+    seen = {}
 
-    failed = set()
-
-    def search(covered, picks_left):
+    def dfs(covered, used):
         if covered == full:
-            return True
-        if picks_left == 0:
-            return False
-        key = (covered, picks_left)
-        if key in failed:
-            return False
+            if used < best[0]:
+                best[0] = used
+            return
+        if used + 1 >= best[0]:
+            return
+        prev = seen.get(covered)
+        if prev is not None and prev <= used:
+            return
+        seen[covered] = used
         remaining = full & ~covered
-        # dynamic coverage prune with the best gain still available
-        best_gain = 0
+        widest = 0
         for m in masks:
             gain = (m & remaining).bit_count()
-            if gain > best_gain:
-                best_gain = gain
-        if remaining.bit_count() > picks_left * best_gain:
-            failed.add(key)
-            return False
-        # branch on the uncovered element with the fewest useful covers
-        chosen = None
+            if gain > widest:
+                widest = gain
+        if widest == 0:
+            return
+        need = -(-remaining.bit_count() // widest)
+        if used + need >= best[0]:
+            return
+        # branch on the uncovered element with the fewest useful
+        # subsets: it constrains the search the most, earliest
+        options = None
         bits = remaining
         while bits:
             low = bits & -bits
             elem = low.bit_length() - 1
             opts = [i for i in coverers[elem] if masks[i] & remaining]
-            if chosen is None or len(opts) < len(chosen):
-                chosen = opts
+            if options is None or len(opts) < len(options):
+                options = opts
                 if len(opts) <= 1:
                     break
             bits ^= low
-        # try the widest new coverage first; skip a candidate whose new
-        # coverage is contained in another candidate's
-        chosen.sort(key=lambda i: -(masks[i] & remaining).bit_count())
+        options.sort(key=lambda i: -(masks[i] & remaining).bit_count())
         tried = []
-        for i in chosen:
+        for i in options:
             new = masks[i] & remaining
             if any(new | t == t for t in tried):
                 continue
             tried.append(new)
-            if search(covered | masks[i], picks_left - 1):
-                return True
-        failed.add(key)
-        return False
+            dfs(covered | masks[i], used + 1)
 
-    for k in range(lower, upper):
-        failed.clear()
-        if search(0, k):
-            return k
-    return upper
+    dfs(0, 0)
+    return best[0]
 
 
 def main():
